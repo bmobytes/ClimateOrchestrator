@@ -46,6 +46,9 @@ switch:
     on_turn_off:
       - lambda: |-
           id(heat_stage1_start_time) = 0;
+          // Real stop time, whoever switched it off: the heat cycle script holds
+          // a restart for the minimum off time from here (LAB-531).
+          id(last_heat_stop_time) = millis();
           // Boot-time safety shutdown should NOT clear reboot-protection flags.
           // We want on_boot to detect an interrupted cycle and apply the lockout.
           if (id(boot_lockout)) {
@@ -222,6 +225,7 @@ switch:
       - script.stop: passthrough_resync
       - script.stop: run_heat_cycle
       - script.stop: run_cool_cycle
+      - script.stop: run_idle_cycle
       - script.execute: update_passthrough_relays
     on_turn_off:
       # LAB-531: hand the relays back to the climate logic. Only on a real

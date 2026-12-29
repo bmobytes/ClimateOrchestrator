@@ -72,6 +72,12 @@ globals:
     restore_value: no
     initial_value: '0'
 
+  # millis() of the Heat Stage 1 relay's last real stop (LAB-531 handoff gate)
+  - id: last_heat_stop_time
+    type: unsigned long
+    restore_value: no
+    initial_value: '0'
+
   # Persistent tracking for reboot protection
   # Track if HVAC was actively running when device shut down/rebooted
   - id: was_heating_on_shutdown

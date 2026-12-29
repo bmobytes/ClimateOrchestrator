@@ -127,11 +127,13 @@ interval:
   # Relay reconcile safety net (LAB-531), every 30 s.
   # If the thermostat says heating (or cooling) but the matching relay has been
   # off for 60 s with no cycle script running, re-run the cycle script. Skipped
-  # while passthrough owns the relays, during boot lockout and in maintenance mode.
+  # while passthrough owns the relays or is handing them back, during boot lockout
+  # and in maintenance mode.
   - interval: 30s
     then:
       - lambda: |-
-          if (id(passthrough_mode_active) || id(boot_lockout) || id(maintenance_mode).state) {
+          if (id(passthrough_mode_active) || id(passthrough_resync).is_running() ||
+              id(boot_lockout) || id(maintenance_mode).state) {
             id(heat_relay_mismatch_since) = 0;
             id(cool_relay_mismatch_since) = 0;
             return;
