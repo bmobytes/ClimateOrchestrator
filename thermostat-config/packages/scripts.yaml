@@ -143,7 +143,8 @@ script:
           condition:
             lambda: |-
               return id(passthrough_resync).is_running() ||
-                     (!id(heat_stage1_relay).state && id(last_heat_stop_time) != 0 &&
+                     (!id(heat_stage1_relay).state && !id(heat_stage2_relay).state &&
+                      id(last_heat_stop_time) != 0 &&
                       millis() - id(last_heat_stop_time) < 10000UL);
           then:
             - lambda: |-
@@ -152,7 +153,8 @@ script:
                 lambda: |-
                   if (id(passthrough_mode_active)) return true;
                   if (id(passthrough_resync).is_running()) return false;
-                  return id(heat_stage1_relay).state || id(last_heat_stop_time) == 0 ||
+                  return id(heat_stage1_relay).state || id(heat_stage2_relay).state ||
+                         id(last_heat_stop_time) == 0 ||
                          millis() - id(last_heat_stop_time) >= 10000UL;
       # Final ownership and demand check right before any relay write.
       - if:
@@ -385,8 +387,13 @@ script:
               unsigned long now = millis();
               unsigned long min_heat_ms = id(min_heat_run_minutes).state * 60 * 1000;
               unsigned long min_cool_ms = id(min_cool_run_minutes).state * 60 * 1000;
-              bool heat_ok = !id(heat_stage1_relay).state || id(heat_stage1_start_time) == 0 ||
-                             (now - id(heat_stage1_start_time) >= min_heat_ms);
+              // Passthrough mirrors W1 and W2 independently, so a W2-only call
+              // gets the same minimum runtime from its own start.
+              bool heat1_ok = !id(heat_stage1_relay).state || id(heat_stage1_start_time) == 0 ||
+                              (now - id(heat_stage1_start_time) >= min_heat_ms);
+              bool heat2_ok = !id(heat_stage2_relay).state || id(heat_stage2_start_time) == 0 ||
+                              (now - id(heat_stage2_start_time) >= min_heat_ms);
+              bool heat_ok = heat1_ok && heat2_ok;
               bool cool_ok = !id(cool_relay).state || id(cool_start_time) == 0 ||
                              (now - id(cool_start_time) >= min_cool_ms);
               return heat_ok && cool_ok;

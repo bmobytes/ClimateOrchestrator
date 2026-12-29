@@ -88,6 +88,9 @@ switch:
     on_turn_off:
       - lambda: |-
           id(heat_stage2_start_time) = 0;
+          // A W2-only call (Ecobee passthrough) is a heat cycle too: start the
+          // minimum off time from this stop as well (LAB-531).
+          id(last_heat_stop_time) = millis();
           ESP_LOGI("hvac", "Heat Stage 2 disengaged");
 
   - platform: gpio
