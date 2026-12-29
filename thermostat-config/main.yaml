@@ -64,14 +64,14 @@ substitutions:
 ####################################
 
 # Last build number / device
-  config_version: "0.4.0 - MBP Build S2Force"
+  config_version: "0.4.1 - passthrough resync"
 
 # Timing Constants (all in seconds)
 # sensable defaults are in place
-  heat_stage2_delay: "300"  
-  compressor_min_off: "180"  
-  compressor_min_runtime: "300"  
-  min_fan_runtime: "60"  
+  heat_stage2_delay: "300"
+  compressor_min_off: "180"
+  compressor_min_runtime: "300"
+  min_fan_runtime: "60"
   max_heat_runtime: "7200"  # 2 hours
   max_cool_runtime: "7200"  # 2 hours
 
@@ -82,7 +82,7 @@ substitutions:
   # Deadband: how far BELOW setpoint before heating starts / ABOVE setpoint before cooling starts
   # Overrun: how far ABOVE setpoint before heating stops / BELOW setpoint before cooling stops
   heat_deadband: "0.13"
-  heat_overrun: "0.27"
+  heat_overrun: "0.1"   # LAB-527 test from 2026-12-29 (was 0.27); the restored number value wins over this default
   cool_deadband: "0.5"
   cool_overrun: "0.5"
 
@@ -217,7 +217,7 @@ esp32:
       CONFIG_LWIP_SOCKET_OFFSET: "64"
       CONFIG_LWIP_TCPIP_RECVMBOX_SIZE: "64"
       CONFIG_LWIP_TCP_RECVMBOX_SIZE: "64"
-    
+
 psram:
   mode: octal
   speed: 80MHz

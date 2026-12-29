@@ -124,6 +124,51 @@ interval:
             id(update_passthrough_relays).execute();
           }
 
+  # Relay reconcile safety net (LAB-531), every 30 s.
+  # If the thermostat says heating (or cooling) but the matching relay has been
+  # off for 60 s with no cycle script running, re-run the cycle script. Skipped
+  # while passthrough owns the relays or is handing them back, during boot lockout
+  # and in maintenance mode.
+  - interval: 30s
+    then:
+      - lambda: |-
+          if (id(passthrough_mode_active) || id(passthrough_resync).is_running() ||
+              id(boot_lockout) || id(maintenance_mode).state) {
+            id(heat_relay_mismatch_since) = 0;
+            id(cool_relay_mismatch_since) = 0;
+            return;
+          }
+          unsigned long now = millis();
+          auto action = id(smart_thermostat).action;
+
+          bool heat_mismatch = action == climate::CLIMATE_ACTION_HEATING &&
+                               !id(heat_stage1_relay).state && !id(run_heat_cycle).is_running();
+          if (!heat_mismatch) {
+            id(heat_relay_mismatch_since) = 0;
+          } else if (id(heat_relay_mismatch_since) == 0) {
+            id(heat_relay_mismatch_since) = now;
+          } else if (now - id(heat_relay_mismatch_since) >= 60000UL) {
+            ESP_LOGW("reconcile", "Climate says HEATING but Heat Stage 1 relay off for %lus - re-running heat cycle",
+                     (now - id(heat_relay_mismatch_since)) / 1000);
+            id(heat_relay_mismatch_since) = 0;
+            id(run_cool_cycle).stop();
+            id(run_heat_cycle).execute();
+          }
+
+          bool cool_mismatch = action == climate::CLIMATE_ACTION_COOLING &&
+                               !id(cool_relay).state && !id(run_cool_cycle).is_running();
+          if (!cool_mismatch) {
+            id(cool_relay_mismatch_since) = 0;
+          } else if (id(cool_relay_mismatch_since) == 0) {
+            id(cool_relay_mismatch_since) = now;
+          } else if (now - id(cool_relay_mismatch_since) >= 60000UL) {
+            ESP_LOGW("reconcile", "Climate says COOLING but cool relay off for %lus - re-running cool cycle",
+                     (now - id(cool_relay_mismatch_since)) / 1000);
+            id(cool_relay_mismatch_since) = 0;
+            id(run_heat_cycle).stop();
+            id(run_cool_cycle).execute();
+          }
+
   # Check maintenance mode auto-disable (every 60 seconds)
   - interval: 60s
     then:
@@ -233,6 +278,6 @@ interval:
             // Only alarm if down for > 5 mins, not muted, and not already acknowledged
             if (down_time > 60 && !id(mute_api_alarm).state && !id(alarm_acknowledged)) {
               ESP_LOGW("safety", "API disconnected for %lu seconds! Sounding alarm.", down_time);
-              id(my_buzzer).play("warning:d=8,o=5,b=100:c6,p,c6,p,c6"); 
+              id(my_buzzer).play("warning:d=8,o=5,b=100:c6,p,c6,p,c6");
             }
           }

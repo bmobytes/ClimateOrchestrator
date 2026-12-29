@@ -7,3 +7,4 @@ thermostat-config/.DS_Store
 .DS_Store
 THERMAL_MODEL_FIXES.md
 THERMAL_MODEL.md
+__pycache__/

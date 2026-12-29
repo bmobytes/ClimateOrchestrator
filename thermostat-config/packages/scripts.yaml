@@ -108,7 +108,329 @@ script:
               id(fan_relay).turn_off();
             }
           }
-  
+
+
+  # ==========================================================================
+  # HVAC cycle scripts (LAB-531)
+  # Called by heat_action / cool_action in climate.yaml, by passthrough_resync
+  # when Ecobee passthrough turns off, and by the reconcile interval. Same relay
+  # sequence as before; passthrough checks added so the climate logic never
+  # switches a relay while passthrough owns them.
+  # ==========================================================================
+  - id: run_heat_cycle
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: 'return id(boot_lockout);'
+          then:
+            - lambda: |-
+                ESP_LOGW("hvac", "Heating requested but boot lockout active - waiting...");
+            - wait_until:
+                lambda: 'return !id(boot_lockout);'
+      - if:
+          condition:
+            lambda: 'return id(cool_relay).state || id(fan_relay).state && id(last_hvac_mode) == 2;'
+          then:
+            - lambda: |-
+                ESP_LOGD("hvac", "Interlock: Waiting for cooling/fan to finish");
+            - wait_until:
+                lambda: 'return !id(cool_relay).state && !id(fan_relay).state;'
+      # Handoff gate: never start heat while passthrough_resync is handing the
+      # relays back, or within the minimum off time of the relay's real stop
+      # (whoever stopped it: climate, passthrough or resync).
+      - if:
+          condition:
+            lambda: |-
+              return id(passthrough_resync).is_running() ||
+                     (!id(heat_stage1_relay).state && !id(heat_stage2_relay).state &&
+                      id(last_heat_stop_time) != 0 &&
+                      millis() - id(last_heat_stop_time) < 10000UL);
+          then:
+            - lambda: |-
+                ESP_LOGI("hvac", "Heat start held: relay handoff or minimum off time pending");
+            - wait_until:
+                lambda: |-
+                  if (id(passthrough_mode_active)) return true;
+                  if (id(passthrough_resync).is_running()) return false;
+                  return id(heat_stage1_relay).state || id(heat_stage2_relay).state ||
+                         id(last_heat_stop_time) == 0 ||
+                         millis() - id(last_heat_stop_time) >= 10000UL;
+      # Final ownership and demand check right before any relay write.
+      - if:
+          condition:
+            lambda: |-
+              return id(passthrough_mode_active) || id(passthrough_resync).is_running() ||
+                     id(boot_lockout) ||
+                     id(smart_thermostat).action != climate::CLIMATE_ACTION_HEATING;
+          then:
+            - lambda: |-
+                ESP_LOGW("hvac", "Heat cycle skipped: passthrough/handoff owns the relays or heat no longer called (action %s)",
+                         LOG_STR_ARG(climate::climate_action_to_string(id(smart_thermostat).action)));
+          else:
+            - lambda: |-
+                id(last_hvac_mode) = 1;
+                ESP_LOGI("hvac", "Heat stage 1 starting");
+            - switch.turn_on: heat_stage1_relay
+            - wait_until:
+                condition:
+                  lambda: 'return id(heat_stage1_relay).state;'
+                timeout: 2s
+            - switch.turn_on: fan_relay
+            - lambda: |-
+                id(heat_stage1_start_time) = millis();
+                // Record temperatures at HVAC start for stale remote sensor detection
+                id(local_temp_at_hvac_start) = id(local_temperature).state;
+                id(remote_temp_at_hvac_start) = id(remote_temperature_override).state;
+                ESP_LOGD("hvac", "Recorded start temps - local: %.2f, remote: %.2f",
+                         id(local_temp_at_hvac_start), id(remote_temp_at_hvac_start));
+            # STAGE 2: Stage 2 delay and engagement - Comment out the following lines to disable stage 2
+            # Initial delay before Stage 2 is engaged (or forced by user).
+            # Abort the delay early if heating ends or passthrough takes over.
+            - lambda: |-
+                id(force_stage_2_requested) = false; // Reset force flag at start of cycle
+                ESP_LOGI("hvac", "Stage 2 delay started: %.0f min (stage1=%s, stage2=%s)",
+                         id(stage2_delay_minutes).state,
+                         id(heat_stage1_relay).state ? "ON" : "OFF",
+                         id(heat_stage2_relay).state ? "ON" : "OFF");
+            - wait_until:
+                timeout: !lambda "return id(stage2_delay_minutes).state * 60 * 1000;"
+                condition:
+                  lambda: 'return !id(heat_stage1_relay).state || id(force_stage_2_requested) || id(passthrough_mode_active);'
+            # If heating is still active (and stage 2 not yet on), engage Stage 2.
+            - if:
+                condition:
+                  lambda: 'return id(heat_stage1_relay).state && !id(heat_stage2_relay).state && !id(passthrough_mode_active);'
+                then:
+                  - lambda: |-
+                      if (id(force_stage_2_requested)) {
+                         ESP_LOGI("hvac", "Stage 2 engaging (Forced by user)");
+                      } else {
+                         ESP_LOGI("hvac", "Stage 2 engaging (Delay elapsed)");
+                      }
+                  - switch.turn_on: heat_stage2_relay
+                  - wait_until:
+                      condition:
+                        lambda: 'return id(heat_stage2_relay).state;'
+                      timeout: 2s
+                else:
+                  - lambda: |-
+                      ESP_LOGI("hvac", "Stage 2 delay finished but heating stopped, passthrough active or Stage 2 already active");
+
+  - id: run_cool_cycle
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: 'return id(boot_lockout);'
+          then:
+            - lambda: |-
+                ESP_LOGW("hvac", "Cooling requested but boot lockout active - waiting...");
+            - wait_until:
+                lambda: 'return !id(boot_lockout);'
+      - if:
+          condition:
+            lambda: 'return id(heat_stage1_relay).state || id(fan_relay).state && id(last_hvac_mode) == 1;'
+          then:
+            - lambda: |-
+                ESP_LOGD("hvac", "Interlock: Waiting for heating/fan to finish");
+            - wait_until:
+                lambda: 'return !id(heat_stage1_relay).state && !id(fan_relay).state;'
+
+      # COMPRESSOR LOCKOUT: Only start timer if compressor is currently OFF
+      - if:
+          condition:
+            lambda: 'return !id(cool_relay).state;'
+          then:
+            - lambda: |-
+                ESP_LOGD("hvac", "Cooling requested - checking compressor lockout");
+            - wait_until:
+                condition:
+                  lambda: |-
+                    unsigned long lockout_ms = id(min_compressor_off_minutes).state * 60 * 1000;
+                    if (id(last_compressor_stop_time) == 0) return true;
+                    return (millis() - id(last_compressor_stop_time) >= lockout_ms);
+            - lambda: |-
+                ESP_LOGI("hvac", "Lockout cleared - engaging compressor");
+
+      # Handoff gate: wait for passthrough_resync to finish. The compressor
+      # lockout above already counts from the relay's real stop.
+      - if:
+          condition:
+            lambda: 'return id(passthrough_resync).is_running();'
+          then:
+            - lambda: |-
+                ESP_LOGI("hvac", "Cool start held: relay handoff pending");
+            - wait_until:
+                lambda: 'return id(passthrough_mode_active) || !id(passthrough_resync).is_running();'
+      # Final ownership, demand and lockout check right before any relay write.
+      - if:
+          condition:
+            lambda: |-
+              if (id(passthrough_mode_active) || id(passthrough_resync).is_running() || id(boot_lockout)) return true;
+              if (id(smart_thermostat).action != climate::CLIMATE_ACTION_COOLING) return true;
+              if (!id(cool_relay).state && id(last_compressor_stop_time) != 0 &&
+                  millis() - id(last_compressor_stop_time) < (unsigned long)(id(min_compressor_off_minutes).state * 60 * 1000)) return true;
+              return false;
+          then:
+            - lambda: |-
+                ESP_LOGW("hvac", "Cool cycle skipped: passthrough/handoff owns the relays, cool no longer called or compressor lockout (action %s)",
+                         LOG_STR_ARG(climate::climate_action_to_string(id(smart_thermostat).action)));
+          else:
+            - lambda: |-
+                id(last_hvac_mode) = 2;
+                ESP_LOGI("hvac", "Cooling mode starting");
+            - switch.turn_on: cool_relay
+            - switch.turn_on: fan_relay
+            - lambda: |-
+                id(cool_start_time) = millis();
+                // Record temperatures at HVAC start for stale remote sensor detection
+                id(local_temp_at_hvac_start) = id(local_temperature).state;
+                id(remote_temp_at_hvac_start) = id(remote_temperature_override).state;
+                ESP_LOGD("hvac", "Recorded cooling start temps - local: %.2f, remote: %.2f",
+                         id(local_temp_at_hvac_start), id(remote_temp_at_hvac_start));
+
+  # Idle: wait out the minimum runtimes, then relays off and the post-run fan
+  # delay. Runs from idle_action (climate.yaml). Every relay write is preceded
+  # by an ownership check, and the passthrough switch stops this script when
+  # the Ecobee takes over, so a pending idle can never cut Ecobee outputs.
+  - id: run_idle_cycle
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: 'return id(passthrough_mode_active) || id(passthrough_resync).is_running();'
+          then:
+            - lambda: |-
+                ESP_LOGW("hvac", "Idle skipped: Ecobee passthrough/handoff owns the relays");
+          else:
+            - lambda: |-
+                ESP_LOGD("hvac", "Target reached - checking minimum runtime safety");
+            - wait_until:
+                condition:
+                  lambda: |-
+                    if (id(passthrough_mode_active)) return true;
+                    unsigned long now = millis();
+                    unsigned long min_heat_ms = id(min_heat_run_minutes).state * 60 * 1000;
+                    unsigned long min_cool_ms = id(min_cool_run_minutes).state * 60 * 1000;
+
+                    bool heat_ok = (id(heat_stage1_start_time) == 0) || (now - id(heat_stage1_start_time) >= min_heat_ms);
+                    bool cool_ok = (id(cool_start_time) == 0) || (now - id(cool_start_time) >= min_cool_ms);
+
+                    return heat_ok && cool_ok;
+            - if:
+                condition:
+                  lambda: 'return id(passthrough_mode_active) || id(passthrough_resync).is_running();'
+                then:
+                  - lambda: |-
+                      ESP_LOGW("hvac", "Idle aborted: Ecobee passthrough took over during the minimum-runtime wait");
+                else:
+                  - lambda: |-
+                      ESP_LOGI("hvac", "Min runtimes met - entering idle mode");
+                  - switch.turn_off: heat_stage1_relay
+                  - switch.turn_off: heat_stage2_relay  # STAGE 2: Comment out this line if stage 2 disabled
+                  - switch.turn_off: cool_relay
+                  - lambda: |-
+                      // Start times, last_heat_stop_time and last_compressor_stop_time are
+                      // maintained by the relay on_turn_on/on_turn_off handlers (switches.yaml).
+                      ESP_LOGI("hvac", "HVAC cycle complete - entering idle");
+                  - delay: !lambda |-
+                      // Determine which post-run delay to use based on what was running
+                      int delay_seconds = 30; // Default fallback
+
+                      // Check last HVAC mode (1=heating, 2=cooling)
+                      if (id(last_hvac_mode) == 2) {
+                        delay_seconds = (int)id(fan_post_run_cool_seconds).state;
+                        ESP_LOGD("fan", "Using cooling post-run delay: %d seconds", delay_seconds);
+                      } else if (id(last_hvac_mode) == 1) {
+                        delay_seconds = (int)id(fan_post_run_heat_seconds).state;
+                        ESP_LOGD("fan", "Using heating post-run delay: %d seconds", delay_seconds);
+                      }
+
+                      // Reset mode tracker
+                      id(last_hvac_mode) = 0;
+
+                      return delay_seconds * 1000; // Return milliseconds
+                  - if:
+                      condition:
+                        lambda: 'return id(passthrough_mode_active) || id(passthrough_resync).is_running();'
+                      then:
+                        - lambda: |-
+                            ESP_LOGW("fan", "Post-run fan-off skipped: Ecobee passthrough owns the relays");
+                      else:
+                        - lambda: |-
+                            ESP_LOGD("fan", "Post-run delay complete - fan off");
+                        - switch.turn_off: fan_relay
+
+  # Passthrough just turned off: hand the relays back to the climate logic
+  # (LAB-531). Runs from the passthrough switch on_turn_off; stopped by its
+  # on_turn_on. While this script runs every climate cycle script holds.
+  #  1. Let any relay the Ecobee started finish its physical minimum runtime
+  #     (start times come from the relay on_turn_on handlers, whoever drove it).
+  #  2. All HVAC relays off.
+  #  3. Wait out the minimum off time (cycle scripts also enforce it from the
+  #     relay's real stop, and the compressor lockout for cooling).
+  #  4. Re-run whatever the thermostat is doing now.
+  - id: passthrough_resync
+    mode: restart
+    then:
+      - script.stop: update_passthrough_relays
+      - script.stop: run_heat_cycle
+      - script.stop: run_cool_cycle
+      - script.stop: run_idle_cycle
+      - lambda: |-
+          ESP_LOGW("passthrough", "Passthrough off: honoring minimum runtimes, then all HVAC relays off and resync");
+      - wait_until:
+          condition:
+            lambda: |-
+              if (id(passthrough_mode_active)) return true;
+              unsigned long now = millis();
+              unsigned long min_heat_ms = id(min_heat_run_minutes).state * 60 * 1000;
+              unsigned long min_cool_ms = id(min_cool_run_minutes).state * 60 * 1000;
+              // Passthrough mirrors W1 and W2 independently, so a W2-only call
+              // gets the same minimum runtime from its own start.
+              bool heat1_ok = !id(heat_stage1_relay).state || id(heat_stage1_start_time) == 0 ||
+                              (now - id(heat_stage1_start_time) >= min_heat_ms);
+              bool heat2_ok = !id(heat_stage2_relay).state || id(heat_stage2_start_time) == 0 ||
+                              (now - id(heat_stage2_start_time) >= min_heat_ms);
+              bool heat_ok = heat1_ok && heat2_ok;
+              bool cool_ok = !id(cool_relay).state || id(cool_start_time) == 0 ||
+                             (now - id(cool_start_time) >= min_cool_ms);
+              return heat_ok && cool_ok;
+      - if:
+          condition:
+            lambda: 'return id(passthrough_mode_active);'
+          then:
+            - lambda: |-
+                ESP_LOGW("passthrough", "Resync aborted: passthrough back on");
+          else:
+            - switch.turn_off: heat_stage2_relay  # STAGE 2: Comment out this line if stage 2 disabled
+            - switch.turn_off: heat_stage1_relay
+            - switch.turn_off: cool_relay
+            - switch.turn_off: fan_relay
+            - delay: 10s  # minimum off time, matches min_heating_off_time
+            - if:
+                condition:
+                  lambda: 'return id(passthrough_mode_active) || id(maintenance_mode).state;'
+                then:
+                  - lambda: |-
+                      ESP_LOGW("passthrough", "Resync skipped: passthrough back on or maintenance mode active");
+                else:
+                  # The cycle scripts hold until this script has finished, then
+                  # recheck ownership, demand and minimum off / compressor lockout.
+                  - lambda: |-
+                      auto action = id(smart_thermostat).action;
+                      bool fan_on_mode = id(smart_thermostat).fan_mode.has_value() &&
+                                         id(smart_thermostat).fan_mode.value() == climate::CLIMATE_FAN_ON;
+                      ESP_LOGW("passthrough", "Resync: climate action is %s",
+                               LOG_STR_ARG(climate::climate_action_to_string(action)));
+                      if (action == climate::CLIMATE_ACTION_HEATING) {
+                        id(run_heat_cycle).execute();
+                      } else if (action == climate::CLIMATE_ACTION_COOLING) {
+                        id(run_cool_cycle).execute();
+                      } else if (action == climate::CLIMATE_ACTION_FAN || fan_on_mode) {
+                        id(fan_relay).turn_on();
+                      }
 
   # This is your main director script
   - id: update_status_led
@@ -135,17 +457,17 @@ script:
           }
           else if (id(heat_stage1_relay).state) {
             if (humidifier_running) call.set_effect("Heat + Humidifier Stage 1");
-            else call.set_rgb(1.0, 0.5, 0.0); 
+            else call.set_rgb(1.0, 0.5, 0.0);
           }
-          else if (id(cool_relay).state) { call.set_rgb(0.0, 0.0, 1.0); } 
-          else if (id(fan_relay).state) { call.set_rgb(0.0, 1.0, 0.0); }  
+          else if (id(cool_relay).state) { call.set_rgb(0.0, 0.0, 1.0); }
+          else if (id(fan_relay).state) { call.set_rgb(0.0, 1.0, 0.0); }
           else {
             // --- IDLE STATE SENSOR LOGIC ---
             float local_temp = id(local_temperature).state;
             float remote_temp = id(remote_temperature_override).state;
             float ecobee_temp = id(ecobee_temperature_sensor).state;
             unsigned long age = (millis() - id(last_remote_temp_update)) / 1000;
-            
+
             bool ecobee_usable = id(use_ecobee_temp).state && !isnan(ecobee_temp) && ecobee_temp > 5.0 && ecobee_temp < 35.0;
             bool remote_usable = !isnan(remote_temp) && age < ${remote_temp_timeout} && (isnan(local_temp) || abs(remote_temp - local_temp) <= 10.0);
 

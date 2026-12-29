@@ -46,6 +46,9 @@ switch:
     on_turn_off:
       - lambda: |-
           id(heat_stage1_start_time) = 0;
+          // Real stop time, whoever switched it off: the heat cycle script holds
+          // a restart for the minimum off time from here (LAB-531).
+          id(last_heat_stop_time) = millis();
           // Boot-time safety shutdown should NOT clear reboot-protection flags.
           // We want on_boot to detect an interrupted cycle and apply the lockout.
           if (id(boot_lockout)) {
@@ -85,6 +88,9 @@ switch:
     on_turn_off:
       - lambda: |-
           id(heat_stage2_start_time) = 0;
+          // A W2-only call (Ecobee passthrough) is a heat cycle too: start the
+          // minimum off time from this stop as well (LAB-531).
+          id(last_heat_stop_time) = millis();
           ESP_LOGI("hvac", "Heat Stage 2 disengaged");
 
   - platform: gpio
@@ -218,11 +224,24 @@ switch:
       - lambda: |-
           ESP_LOGI("ecobee", "Passthrough mode enabled - thermostat logic bypassed");
           id(passthrough_mode_active) = true;
+      # The climate cycle scripts must not touch the relays while the Ecobee owns them
+      - script.stop: passthrough_resync
+      - script.stop: run_heat_cycle
+      - script.stop: run_cool_cycle
+      - script.stop: run_idle_cycle
       - script.execute: update_passthrough_relays
     on_turn_off:
+      # LAB-531: hand the relays back to the climate logic. Only on a real
+      # on -> off change, not on the boot-time restore of an already-off switch.
       - lambda: |-
-          ESP_LOGI("ecobee", "Passthrough mode disabled - normal operation");
+          bool was_active = id(passthrough_mode_active);
           id(passthrough_mode_active) = false;
+          if (was_active) {
+            ESP_LOGI("ecobee", "Passthrough mode disabled - resyncing relays to the thermostat");
+            id(passthrough_resync).execute();
+          } else {
+            ESP_LOGI("ecobee", "Passthrough mode off (was not active) - normal operation");
+          }
 
   # Use ecobee temperature as primary sensor
   - platform: template
