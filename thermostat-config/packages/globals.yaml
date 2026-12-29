@@ -102,17 +102,17 @@ globals:
 
   - id: heat_stage1_runtime_today
     type: int
-    restore_value: yes  
+    restore_value: yes
     initial_value: '0'
 
   - id: heat_stage2_runtime_today
     type: int
-    restore_value: yes 
+    restore_value: yes
     initial_value: '0'
 
   - id: cooling_runtime_today
     type: int
-    restore_value: yes 
+    restore_value: yes
     initial_value: '0'
 
   - id: passthrough_mode_active
@@ -141,6 +141,18 @@ globals:
     type: bool
     restore_value: no
     initial_value: 'false'
+
+  # Relay reconcile (LAB-531): millis() when the climate first said heating /
+  # cooling while the matching relay was off and no cycle script was running.
+  - id: heat_relay_mismatch_since
+    type: unsigned long
+    restore_value: no
+    initial_value: '0'
+
+  - id: cool_relay_mismatch_since
+    type: unsigned long
+    restore_value: no
+    initial_value: '0'
 
   # Stale remote sensor detection: temperatures recorded when HVAC starts
   # Reused for both heating and cooling (only one mode runs at a time)

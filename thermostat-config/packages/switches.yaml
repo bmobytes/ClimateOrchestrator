@@ -218,11 +218,23 @@ switch:
       - lambda: |-
           ESP_LOGI("ecobee", "Passthrough mode enabled - thermostat logic bypassed");
           id(passthrough_mode_active) = true;
+      # The climate cycle scripts must not touch the relays while the Ecobee owns them
+      - script.stop: passthrough_resync
+      - script.stop: run_heat_cycle
+      - script.stop: run_cool_cycle
       - script.execute: update_passthrough_relays
     on_turn_off:
+      # LAB-531: hand the relays back to the climate logic. Only on a real
+      # on -> off change, not on the boot-time restore of an already-off switch.
       - lambda: |-
-          ESP_LOGI("ecobee", "Passthrough mode disabled - normal operation");
+          bool was_active = id(passthrough_mode_active);
           id(passthrough_mode_active) = false;
+          if (was_active) {
+            ESP_LOGI("ecobee", "Passthrough mode disabled - resyncing relays to the thermostat");
+            id(passthrough_resync).execute();
+          } else {
+            ESP_LOGI("ecobee", "Passthrough mode off (was not active) - normal operation");
+          }
 
   # Use ecobee temperature as primary sensor
   - platform: template

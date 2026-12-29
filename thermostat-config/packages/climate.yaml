@@ -38,7 +38,7 @@ climate:
         default_target_temperature_low: 21.67 °C
         default_target_temperature_high: 23 °C
 
- 
+
     min_idle_time: 10s
     min_heating_run_time: 10s
     min_cooling_run_time: 10s
@@ -56,127 +56,28 @@ climate:
     cool_deadband: ${cool_deadband} °C
     cool_overrun: ${cool_overrun} °C
 
-    # Heat Action - Intelligent Dual Stage
-    # Note: Reboot/interrupted cycle protection is handled at boot time via boot_lockout
-    # and was_heating_on_shutdown tracking. No additional checks needed here.
+    # Heat / Cool actions
+    # The relay sequences live in scripts (run_heat_cycle / run_cool_cycle in
+    # scripts.yaml) so the passthrough-off resync and the reconcile interval can
+    # re-run them. ESPHome only fires heat_action when the action CHANGES, so
+    # without this nothing turns the relays back on after passthrough (LAB-531).
+    # Every action stops the other cycle scripts first, which mirrors the
+    # stop_action() ESPHome does on the previous action trigger.
     heat_action:
-      - if:
-          condition:
-            lambda: 'return id(boot_lockout);'
-          then:
-            - lambda: |-
-                ESP_LOGW("hvac", "Heating requested but boot lockout active - waiting...");
-            - wait_until:
-                lambda: 'return !id(boot_lockout);'
-      - if:
-          condition:
-            lambda: 'return id(cool_relay).state || id(fan_relay).state && id(last_hvac_mode) == 2;'
-          then:
-            - lambda: |-
-                ESP_LOGD("hvac", "Interlock: Waiting for cooling/fan to finish");
-            - wait_until:
-                lambda: 'return !id(cool_relay).state && !id(fan_relay).state;'
-      - lambda: |-
-          id(last_hvac_mode) = 1;
-          ESP_LOGI("hvac", "Heat stage 1 starting");
-      - switch.turn_on: heat_stage1_relay
-      - wait_until:
-          condition:
-            lambda: 'return id(heat_stage1_relay).state;'
-          timeout: 2s
-      - switch.turn_on: fan_relay
-      - lambda: |-
-          id(heat_stage1_start_time) = millis();
-          // Record temperatures at HVAC start for stale remote sensor detection
-          id(local_temp_at_hvac_start) = id(local_temperature).state;
-          id(remote_temp_at_hvac_start) = id(remote_temperature_override).state;
-          ESP_LOGD("hvac", "Recorded start temps - local: %.2f, remote: %.2f",
-                   id(local_temp_at_hvac_start), id(remote_temp_at_hvac_start));
-      # STAGE 2: Stage 2 delay and engagement - Comment out the following lines to disable stage 2
-      # Initial delay before Stage 2 is engaged (or forced by user).
-      # Abort the delay early if heating ends.
-      - lambda: |-
-          id(force_stage_2_requested) = false; // Reset force flag at start of cycle
-          ESP_LOGI("hvac", "Stage 2 delay started: %.0f min (stage1=%s, stage2=%s)",
-                   id(stage2_delay_minutes).state,
-                   id(heat_stage1_relay).state ? "ON" : "OFF",
-                   id(heat_stage2_relay).state ? "ON" : "OFF");
-      - wait_until:
-          timeout: !lambda "return id(stage2_delay_minutes).state * 60 * 1000;"
-          condition:
-            lambda: 'return !id(heat_stage1_relay).state || id(force_stage_2_requested);'
-      # If heating is still active (and stage 2 not yet on), engage Stage 2.
-      - if:
-          condition:
-            lambda: 'return id(heat_stage1_relay).state && !id(heat_stage2_relay).state;'
-          then:
-            - lambda: |-
-                if (id(force_stage_2_requested)) {
-                   ESP_LOGI("hvac", "Stage 2 engaging (Forced by user)");
-                } else {
-                   ESP_LOGI("hvac", "Stage 2 engaging (Delay elapsed)");
-                }
-            - switch.turn_on: heat_stage2_relay
-            - wait_until:
-                condition:
-                  lambda: 'return id(heat_stage2_relay).state;'
-                timeout: 2s
-          else:
-            - lambda: |-
-                ESP_LOGI("hvac", "Stage 2 delay finished but heating stopped or Stage 2 already active");
+      - script.stop: run_cool_cycle
+      - script.execute: run_heat_cycle
 
-    # Cool Action
-    # Note: Reboot/interrupted cycle protection is handled at boot time via boot_lockout
-    # and was_cooling_on_shutdown tracking. No additional checks needed here.
     cool_action:
-      - if:
-          condition:
-            lambda: 'return id(boot_lockout);'
-          then:
-            - lambda: |-
-                ESP_LOGW("hvac", "Cooling requested but boot lockout active - waiting...");
-            - wait_until:
-                lambda: 'return !id(boot_lockout);'
-      - if:
-          condition:
-            lambda: 'return id(heat_stage1_relay).state || id(fan_relay).state && id(last_hvac_mode) == 1;'
-          then:
-            - lambda: |-
-                ESP_LOGD("hvac", "Interlock: Waiting for heating/fan to finish");
-            - wait_until:
-                lambda: 'return !id(heat_stage1_relay).state && !id(fan_relay).state;'
-
-      # COMPRESSOR LOCKOUT: Only start timer if compressor is currently OFF
-      - if:
-          condition:
-            lambda: 'return !id(cool_relay).state;'
-          then:
-            - lambda: |-
-                ESP_LOGD("hvac", "Cooling requested - checking compressor lockout");
-            - wait_until:
-                condition:
-                  lambda: |-
-                    unsigned long lockout_ms = id(min_compressor_off_minutes).state * 60 * 1000;
-                    if (id(last_compressor_stop_time) == 0) return true;
-                    return (millis() - id(last_compressor_stop_time) >= lockout_ms);
-            - lambda: |-
-                ESP_LOGI("hvac", "Lockout cleared - engaging compressor");
-
-      - lambda: |-
-          id(last_hvac_mode) = 2;
-          ESP_LOGI("hvac", "Cooling mode starting");
-      - switch.turn_on: cool_relay
-      - switch.turn_on: fan_relay
-      - lambda: |-
-          id(cool_start_time) = millis();
-          // Record temperatures at HVAC start for stale remote sensor detection
-          id(local_temp_at_hvac_start) = id(local_temperature).state;
-          id(remote_temp_at_hvac_start) = id(remote_temperature_override).state;
-          ESP_LOGD("hvac", "Recorded cooling start temps - local: %.2f, remote: %.2f",
-                   id(local_temp_at_hvac_start), id(remote_temp_at_hvac_start));
+      - script.stop: run_heat_cycle
+      - script.execute: run_cool_cycle
 
     # Idle Action - supports heat/cool run/off times
     idle_action:
+      - script.stop: run_heat_cycle
+      - script.stop: run_cool_cycle
+      # Passthrough owns the relays: never switch them from the climate logic.
+      - wait_until:
+          lambda: 'return !id(passthrough_mode_active);'
       - lambda: |-
           ESP_LOGD("hvac", "Target reached - checking minimum runtime safety");
       - wait_until:
@@ -226,12 +127,16 @@ climate:
 
 #fan mode - on
     fan_mode_on_action:
+      - wait_until:
+          lambda: 'return !id(passthrough_mode_active);'
       - lambda: |-
           ESP_LOGI("hvac", "Fan mode: ON");
       - switch.turn_on: fan_relay
 
 # Fan mode - off
     fan_mode_off_action:
+      - wait_until:
+          lambda: 'return !id(passthrough_mode_active);'
       - lambda: |-
           ESP_LOGI("hvac", "Fan mode: OFF");
       - switch.turn_off: fan_relay
@@ -243,6 +148,10 @@ climate:
 
 #fan only running relay modes
     fan_only_action:
+      - script.stop: run_heat_cycle
+      - script.stop: run_cool_cycle
+      - wait_until:
+          lambda: 'return !id(passthrough_mode_active);'
       - lambda: |-
           ESP_LOGI("hvac", "Fan only mode activated");
       - switch.turn_on: fan_relay
