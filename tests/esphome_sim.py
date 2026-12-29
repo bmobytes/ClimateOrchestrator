@@ -164,7 +164,7 @@ class Sim:
         self.G = {"__action": "IDLE"}
         self.G.update(globals_ or {})
         self.running = {}  # script id -> generator
-        self.log = []  # (t, relay, on, writer)
+        self.log = []  # (t, relay, on, writer, scripts running at the write)
         self._cache = {}
         self._writer = None
 
@@ -198,7 +198,7 @@ class Sim:
 
     # actions
     def switch(self, name, on):
-        self.log.append((round(self.t, 3), name, on, self._writer))
+        self.log.append((round(self.t, 3), name, on, self._writer, frozenset(self.running)))
         if self.state.get(name) == on:
             return
         self.state[name] = on
@@ -273,7 +273,11 @@ class Sim:
 
     # helpers for tests
     def writes(self, relay, on, writer=None):
-        return [t for (t, r, o, w) in self.log if r == relay and o == on and (writer is None or w == writer)]
+        return [t for (t, r, o, w, _) in self.log if r == relay and o == on and (writer is None or w == writer)]
+
+    def writes_during(self, script, exempt=()):
+        """Relay writes made while `script` was running, by any writer not in `exempt`."""
+        return [(t, r, o, w) for (t, r, o, w, run) in self.log if script in run and w not in exempt]
 
 
 def load_sim(root, numbers=None, globals_=None):

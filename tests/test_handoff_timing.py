@@ -8,7 +8,10 @@ handoff:
     finished and at least 10 s after the relay's actual stop (B2);
   * the resync keeps an Ecobee-started relay on until its minimum runtime, for W1
     and for a W2-only call (B3);
-  * passthrough coming back during the hold aborts the resync without writes.
+  * passthrough coming back during the hold aborts the resync without writes;
+  * invariant, checked after every test from the write log: no relay write by
+    anything but the resync itself or the passthrough mirror while the resync
+    is running (resync state is captured at each write, not after advancing).
 
 Run: python -m unittest discover -s tests   (needs PyYAML)
 """
@@ -25,6 +28,15 @@ MIN_RUN_S = 5 * 60  # min_heat_run_minutes initial_value
 MIN_OFF_S = 10
 
 
+HVAC_RELAYS = ("heat_stage1_relay", "heat_stage2_relay", "cool_relay", "fan_relay")
+RESYNC_OWNERS = ("passthrough_resync", "update_passthrough_relays", None)  # None: test-driven
+
+
+def assert_no_writes_during_resync(tc, sim):
+    bad = [w for w in sim.writes_during("passthrough_resync", exempt=RESYNC_OWNERS) if w[1] in HVAC_RELAYS]
+    tc.assertEqual(bad, [], "relay written by another owner while passthrough_resync was running")
+
+
 class Handoff(unittest.TestCase):
     def setUp(self):
         self.sim = load_sim(ROOT, numbers={"min_heat_run_minutes": 5, "min_cool_run_minutes": 5},
@@ -32,6 +44,9 @@ class Handoff(unittest.TestCase):
         s = self.sim
         s.G["passthrough_mode_active"] = True
         s.state["ecobee_passthrough_mode"] = True
+
+    def tearDown(self):
+        assert_no_writes_during_resync(self, self.sim)
 
     def ecobee(self, relay, on):
         # Ecobee output changes; the passthrough mirror script drives the relay.
@@ -63,7 +78,8 @@ class Handoff(unittest.TestCase):
         self.assertTrue(ons, "heat never restarted after handoff")
         self.assertEqual(s.writes("heat_stage1_relay", True)[-len(ons):][0], ons[0])
         self.assertGreaterEqual(ons[0], t_stop + MIN_OFF_S - 1e-9, "W1 restarted inside minimum off time")
-        self.assertNotIn("passthrough_resync", s.running, "W1 restarted while resync still running")
+        on_writes = [w for w in s.log if w[1] == "heat_stage1_relay" and w[2] and w[0] == ons[0]]
+        self.assertNotIn("passthrough_resync", on_writes[0][4], "W1 restarted while resync still running")
         self.assertTrue(s.state["heat_stage1_relay"])
         return t_stop, ons[0]
 
@@ -156,6 +172,7 @@ class ClimateShortCycle(unittest.TestCase):
         ons = [t for t in sim.writes("heat_stage1_relay", True) if t > t_stop]
         self.assertTrue(ons)
         self.assertGreaterEqual(ons[0], t_stop + MIN_OFF_S - 1e-9)
+        assert_no_writes_during_resync(self, sim)
 
 
 if __name__ == "__main__":
