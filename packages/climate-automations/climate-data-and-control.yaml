@@ -96,6 +96,9 @@ climate_data_and_control:
                 - condition: state
                   entity_id: binary_sensor.smart_thermostat_status
                   state: "on"
+                - condition: state
+                  entity_id: binary_sensor.zigbee_sensor_network_healthy
+                  state: "on"
               sequence:
                 - data:
                     temperature:
@@ -364,6 +367,16 @@ climate_data_and_control:
             minutes: 10
           id: alert_temp_stale
           trigger: state
+        - entity_id: binary_sensor.zigbee_sensor_network_healthy
+          to: "off"
+          for:
+            minutes: 5
+          id: alert_zigbee_unhealthy
+          trigger: state
+        - entity_id: binary_sensor.zigbee_sensor_network_healthy
+          to: "on"
+          id: alert_zigbee_recovered
+          trigger: state
         - entity_id: binary_sensor.smart_thermostat_status
           to: "off"
           for:
@@ -491,6 +504,33 @@ climate_data_and_control:
                 - data:
                     title: Temperature Sensors Offline
                     message: Remote temperature stale. Using local backup sensor.
+                  action: notify.notify
+            - conditions:
+                - condition: trigger
+                  id: alert_zigbee_unhealthy
+              sequence:
+                - data:
+                    title: Zigbee Sensor Network Unhealthy
+                    message: >-
+                      All enabled zigbee temperature sensors are stale (no updates in 15+ min).
+                      Temperature data will NOT be sent to thermostat - ESPHome will fall back
+                      to local DHT22 sensor after timeout.
+                  action: notify.notify
+                - data:
+                    title: Zigbee Sensor Network Unhealthy
+                    message: >-
+                      All enabled zigbee temperature sensors stopped updating.
+                      HA has stopped sending temperature data to prevent stale readings.
+                      The thermostat will automatically fall back to its local DHT22 sensor.
+                      Check your zigbee coordinator and sensor batteries.
+                  action: persistent_notification.create
+            - conditions:
+                - condition: trigger
+                  id: alert_zigbee_recovered
+              sequence:
+                - data:
+                    title: Zigbee Sensor Network Recovered
+                    message: Zigbee temperature sensors are updating again. Resuming remote temperature sync.
                   action: notify.notify
             - conditions:
                 - condition: trigger

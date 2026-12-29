@@ -229,7 +229,7 @@ thermostat_thermal_model:
       min: 500
       max: 5000
       step: 50
-      initial: 2000
+      initial: 850
       unit_of_measurement: "sqft"
       icon: mdi:home
       mode: box
@@ -239,7 +239,7 @@ thermostat_thermal_model:
       min: 1800
       max: 2025
       step: 5
-      initial: 1980
+      initial: 1920
       unit_of_measurement: "year"
       icon: mdi:calendar
       mode: box
@@ -460,16 +460,19 @@ thermostat_thermal_model:
               {{ default_delay }}
             {% else %}
               {% set target_cycle = states('input_number.thermostat_target_cycle_time') | float(25) %}
-              {% set predicted_stage1_only = states('sensor.predicted_time_to_setpoint_stage_1') | float(30) %}
-              {% set predicted_both_stages = states('sensor.predicted_time_to_setpoint_stage_1_2') | float(15) %}
+              {% set predicted_stage1_only = states('sensor.predicted_time_to_setpoint_stage_1') | int(30) %}
+              {% set predicted_both_stages = states('sensor.predicted_time_to_setpoint_stage_1_2') | int(15) %}
 
+              {# Handle invalid predictions (999 = error state) #}
+              {% if predicted_stage1_only >= 999 or predicted_both_stages >= 999 %}
+                {% set optimal = default_delay %}
               {# If stage 1 alone can hit target, use long delay (stage 2 not needed) #}
-              {% if predicted_stage1_only <= target_cycle %}
+              {% elif predicted_stage1_only <= target_cycle %}
                 {% set optimal = 30 %}
               {# If both stages can't hit target fast enough, use minimum delay #}
               {% elif predicted_both_stages >= target_cycle %}
                 {% set optimal = 1 %}
-              {# Calculate delay to hit target cycle time #}
+              {# Calculate delay to hit target cycle time using physics-based approach #}
               {% else %}
                 {% set stage1_rate = states('input_number.thermostat_stage1_heating_rate_' + preset) | float(1.5) %}
                 {% set stage2_add = states('input_number.thermostat_stage2_additional_rate_' + preset) | float(1.8) %}
@@ -477,12 +480,31 @@ thermostat_thermal_model:
                 {% set net_stage1 = stage1_rate - heat_loss %}
                 {% set net_both = stage1_rate + stage2_add - heat_loss %}
 
-                {% if net_both <= net_stage1 %}
+                {# Safety check: ensure stage 2 actually adds heating power #}
+                {% if net_both <= net_stage1 or net_stage1 <= 0 %}
                   {% set optimal = default_delay %}
                 {% else %}
-                  {% set optimal = target_cycle - predicted_both_stages %}
+                  {# Physics-based calculation:
+                     Goal: hit target_cycle time total
+                     Formula: delay_on_stage1 + time_on_both_stages = target_cycle
+                     Solving: delay = (target_cycle * net_both - predicted_both_stages * net_both) / (net_both - net_stage1)
+                     Simplified: Use ratio of heating rates to interpolate between prediction times #}
+                  {% set time_diff = predicted_stage1_only - predicted_both_stages %}
+                  {% set target_diff = target_cycle - predicted_both_stages %}
+                  
+                  {# Calculate what fraction of additional time we want #}
+                  {% if time_diff > 0 %}
+                    {% set fraction = target_diff / time_diff %}
+                    {# This fraction tells us how much to delay stage 2 #}
+                    {# Higher fraction = closer to stage1-only time = longer delay #}
+                    {% set optimal = fraction * predicted_both_stages %}
+                  {% else %}
+                    {% set optimal = default_delay %}
+                  {% endif %}
+                  
+                  {# Clamp to reasonable range before applying urgency #}
                   {% set optimal = [optimal, 1] | max %}
-                  {% set optimal = [optimal, 20] | min %}
+                  {% set optimal = [optimal, 25] | min %}
                 {% endif %}
               {% endif %}
 

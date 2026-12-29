@@ -602,10 +602,11 @@ thermal_model_learning:
             {% set stage1_rate = states('input_number.thermostat_stage1_heating_rate_' + preset) | float(1.5) %}
             {% set stage2_add = states('input_number.thermostat_stage2_additional_rate_' + preset) | float(1.8) %}
             {% set heat_loss_coeff = states('input_number.thermostat_heat_loss_coefficient_' + preset) | float(0.5) %}
-            {# Relaxed bounds for small/efficient houses (825 sqft can heat fast!) #}
-            {# Stage 1: 0.4-8.0 °C/hr, Stage 2 add: 0.2-6.0 °C/hr, Loss coeff: 0.1-2.5 #}
+            {# Relaxed bounds for small houses (850 sqft can heat very fast!) #}
+            {# Small volume + typical furnace = high heating rates possible #}
+            {# Stage 1: 0.4-8.0 °C/hr, Stage 2 add: 0.2-8.0 °C/hr, Loss coeff: 0.1-2.5 #}
             {{ stage1_rate > 8.0 or stage1_rate < 0.4 or
-               stage2_add > 6.0 or stage2_add < 0.2 or
+               stage2_add > 8.0 or stage2_add < 0.2 or
                heat_loss_coeff > 2.5 or heat_loss_coeff < 0.1 }}
       variables:
         active_preset: >
@@ -915,3 +916,27 @@ thermal_model_learning:
           data:
             name: "Stage 2 Control"
             message: "Stage 2 automatically re-enabled after timer expired"
+
+    - id: thermal_model_preset_changed_immediate
+      alias: "Thermal Model: Preset Changed - Update Delay Immediately"
+      description: "Immediately update stage 2 delay when preset changes to apply new optimal delay"
+      mode: restart
+      trigger:
+        - platform: state
+          entity_id: sensor.active_preset_mode
+      variables:
+        new_preset: "{{ trigger.to_state.state | lower }}"
+        confidence: "{{ states('input_number.thermostat_model_confidence_' + new_preset) | int(0) }}"
+        optimal_delay: "{{ states('sensor.optimal_stage_2_delay') | int(5) }}"
+      action:
+        - service: number.set_value
+          target:
+            entity_id: number.smart_thermostat_stage_2_delay
+          data:
+            value: "{{ optimal_delay }}"
+        - service: logbook.log
+          data:
+            name: "Thermal Model"
+            message: >
+              [{{ new_preset | title }}] Preset changed, updated stage 2 delay: {{ optimal_delay }} min
+              (confidence: {{ confidence }}%)

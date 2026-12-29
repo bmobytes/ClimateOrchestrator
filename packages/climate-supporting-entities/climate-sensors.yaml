@@ -331,6 +331,43 @@ thermostat_stensors:
 
     - binary_sensor:
         # -----------------------------------------------------------------------
+        # Zigbee Sensor Network Healthy
+        # TRUE if at least one enabled zigbee temp sensor updated within 15 min,
+        # or if no sensors are enabled (intentional local-only mode).
+        # FALSE when sensors ARE enabled but ALL are stale.
+        # -----------------------------------------------------------------------
+        - name: "Zigbee Sensor Network Healthy"
+          unique_id: "z1a2b3c4-d5e6-f7a8-b9c0-d1e2f3a4b5c6"
+          device_class: connectivity
+          state: >
+            {% set sensor_map = {
+              'sensor.livingroom_zigbee_temperature_temperature': 'input_boolean.thermostat_use_living_room_temp',
+              'sensor.bedroom_zigbee_tempurature_temperature': 'input_boolean.thermostat_use_bedroom_temp',
+              'sensor.kitchen_zigbee_temperature_temperature': 'input_boolean.thermostat_use_kitchen_temp',
+              'sensor.office_zigbee_temperature_temperature': 'input_boolean.thermostat_use_office_temp'
+            } %}
+
+            {% set ns = namespace(enabled_count=0, fresh_count=0) %}
+            {% set stale_minutes = 15 %}
+
+            {% for sensor, toggle in sensor_map.items() %}
+              {% if is_state(toggle, 'on') %}
+                {% set ns.enabled_count = ns.enabled_count + 1 %}
+                {% set last = states[sensor].last_updated | default(none) %}
+                {% if last is not none and (now() - last).total_seconds() < stale_minutes * 60 %}
+                  {% set ns.fresh_count = ns.fresh_count + 1 %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+
+            {% if ns.enabled_count == 0 %}
+              {# No sensors enabled = intentional local-only mode, not a problem #}
+              {{ true }}
+            {% else %}
+              {{ ns.fresh_count > 0 }}
+            {% endif %}
+
+        # -----------------------------------------------------------------------
         # System Mismatch Detected (for automation triggering)
         # -----------------------------------------------------------------------
         - name: "Thermostat System Mismatch Detected"
