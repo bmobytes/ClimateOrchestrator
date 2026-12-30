@@ -171,6 +171,28 @@ class YIsCooling(PassthroughInputs):
         self.assertTrue(self.sim.state["fan_relay"])
         self.assertEqual(self.sim.writes("cool_relay", True), [])
 
+    def test_short_heat_pulse_respects_compressor_lockout(self):
+        # Review B1: Y held, a 1 s W1 pulse drops cool; the compressor must not
+        # restart until min_compressor_off_minutes after that stop.
+        lockout = self.sim.numbers["min_compressor_off_minutes"] * 60
+        self.ecobee(y=True, g=True)
+        self.assertTrue(self.sim.state["cool_relay"])
+        self.ecobee(w1=True)
+        stop = self.sim.writes("cool_relay", False)[-1]
+        self.sim.advance(1)
+        self.ecobee(w1=False)
+        self.poll(lockout - 5)
+        self.assertFalse(self.sim.state["cool_relay"])
+        self.assertEqual(len(self.sim.writes("cool_relay", True)), 1)
+        self.poll(10)
+        self.assertTrue(self.sim.state["cool_relay"])
+        self.assertGreaterEqual(self.sim.writes("cool_relay", True)[-1] - stop, lockout)
+
+    def test_first_cool_call_has_no_lockout(self):
+        self.assertEqual(self.sim.G["last_compressor_stop_time"], 0)
+        self.ecobee(y=True)
+        self.assertTrue(self.sim.state["cool_relay"])
+
 
 if __name__ == "__main__":
     unittest.main()

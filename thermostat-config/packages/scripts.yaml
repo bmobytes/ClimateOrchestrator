@@ -107,11 +107,20 @@ script:
               id(heat_stage2_relay).turn_off();
             }
 
-            // Update cooling (heat relays are already off when cool_call is set)
+            // Update cooling (heat relays are already off when cool_call is set).
+            // The compressor lockout applies here too: a short W pulse with Y
+            // held must not restart the compressor after a second off. The 1 s
+            // poll retries, so cooling starts once the lockout clears.
             if (cool_call && !id(heat_stage1_relay).state && !id(heat_stage2_relay).state &&
                 !id(cool_relay).state) {
-              ESP_LOGI("passthrough", "Activating Cooling (ecobee command)");
-              id(cool_relay).turn_on();
+              unsigned long lockout_ms = (unsigned long)(id(min_compressor_off_minutes).state * 60 * 1000);
+              if (id(last_compressor_stop_time) != 0 &&
+                  millis() - id(last_compressor_stop_time) < lockout_ms) {
+                ESP_LOGD("passthrough", "Cooling call held: compressor lockout");
+              } else {
+                ESP_LOGI("passthrough", "Activating Cooling (ecobee command)");
+                id(cool_relay).turn_on();
+              }
             }
 
             // Update fan
